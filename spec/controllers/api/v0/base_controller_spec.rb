@@ -5,26 +5,82 @@ class FakeController < Api::V0::BaseController; end
 describe FakeController, type: :controller do
   context "verifying the client" do
     let(:client_app_name) { "ClientAppName" }
-    let(:jwt) { JWT.encode({iss: client_app_name, efiler_api_public_key: OpenSSL::PKey::RSA.new(PUBLIC_KEY)}, OpenSSL::PKey::RSA.new(PRIVATE_KEY), "RS256") }
+    let(:issued_at) { Time.now.to_i }
+    let(:claims) { {iss: client_app_name, aud: "efiler-api", iat: issued_at, exp: issued_at + 60} }
+    let(:jwt) { JWT.encode(claims, OpenSSL::PKey::RSA.new(PRIVATE_KEY), "RS256") }
+    let(:client_public_key) { PUBLIC_KEY }
     before do
       request.headers["Authorization"] = "Bearer #{jwt}"
+      allow(MefService).to receive(:get_mef_credentials).with(client_app_name).and_return({efiler_api_public_key: Base64.encode64(client_public_key), app_sys_id: "foo", etin: "bar"})
     end
 
     describe "#verify_client_name_and_signature" do
-      it "verifies the request has a valid JWT with cert and client app name" do
-        allow(MefService).to receive(:get_mef_credentials).with(client_app_name).and_return({efiler_api_public_key: Base64.encode64(PUBLIC_KEY), app_sys_id: "foo", etin: "bar"})
-
+      it "accepts a JWT signed by the client with a current audience, iat, and exp" do
         expect {
           subject.verify_client_name_and_signature
         }.not_to raise_error
       end
 
-      it "raises JWT::VerificationError when cert is not valid" do
-        allow(MefService).to receive(:get_mef_credentials).with(client_app_name).and_return({efiler_api_public_key: Base64.encode64(WRONG_PUBLIC_KEY), app_sys_id: "foo", etin: "bar"})
+      context "when the JWT is signed with a different key" do
+        let(:client_public_key) { WRONG_PUBLIC_KEY }
 
-        expect {
-          subject.verify_client_name_and_signature
-        }.to raise_error(JWT::VerificationError)
+        it "raises JWT::VerificationError" do
+          expect {
+            subject.verify_client_name_and_signature
+          }.to raise_error(JWT::VerificationError)
+        end
+      end
+
+      context "when the JWT has expired beyond the clock-skew leeway" do
+        let(:issued_at) { Time.now.to_i - 120 }
+
+        it "raises JWT::ExpiredSignature" do
+          expect {
+            subject.verify_client_name_and_signature
+          }.to raise_error(JWT::ExpiredSignature)
+        end
+      end
+
+      context "when the JWT is for a different audience" do
+        let(:claims) { super().merge(aud: "some-other-service") }
+
+        it "raises JWT::InvalidAudError" do
+          expect {
+            subject.verify_client_name_and_signature
+          }.to raise_error(JWT::InvalidAudError)
+        end
+      end
+
+      %i[aud iat exp].each do |claim_name|
+        context "when the JWT has no #{claim_name} claim" do
+          let(:claims) { super().except(claim_name) }
+
+          it "raises JWT::MissingRequiredClaim" do
+            expect {
+              subject.verify_client_name_and_signature
+            }.to raise_error(JWT::MissingRequiredClaim)
+          end
+        end
+      end
+
+      context "when the JWT is issued in the future beyond the clock-skew leeway" do
+        let(:issued_at) { Time.now.to_i + 120 }
+
+        it "raises JWT::InvalidIatError" do
+          expect {
+            subject.verify_client_name_and_signature
+          }.to raise_error(JWT::InvalidIatError)
+        end
+      end
+
+      context "when the JWT lifetime is longer than the maximum" do
+        let(:claims) { super().merge(exp: issued_at + 1.day.to_i) }
+
+        it "raises JWT::InvalidPayload" do
+          expect {
+            subject.verify_client_name_and_signature
+          }.to raise_error(JWT::InvalidPayload)
+        end
       end
     end
   end
@@ -54,6 +110,20 @@ describe FakeController, type: :controller do
       controller do
         def index
           raise JWT::VerificationError
+        end
+      end
+
+      it "returns unauthorized" do
+        get :index
+
+        expect(response).to be_unauthorized
+      end
+    end
+
+    context "when it encounters a jwt claim error" do
+      controller do
+        def index
+          raise JWT::ExpiredSignature
         end
       end
 
