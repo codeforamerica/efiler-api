@@ -5,7 +5,7 @@ class FakeController < Api::V0::BaseController; end
 describe FakeController, type: :controller do
   context "verifying the client" do
     let(:client_app_name) { "ClientAppName" }
-    let(:issued_at) { Time.now.to_i }
+    let(:issued_at) { Time.current.to_i }
     let(:claims) { {iss: client_app_name, aud: "efiler-api", iat: issued_at, exp: issued_at + 60} }
     let(:jwt) { JWT.encode(claims, OpenSSL::PKey::RSA.new(PRIVATE_KEY), "RS256") }
     let(:client_public_key) { PUBLIC_KEY }
@@ -32,7 +32,7 @@ describe FakeController, type: :controller do
       end
 
       context "when the JWT has expired beyond the clock-skew leeway" do
-        let(:issued_at) { Time.now.to_i - 120 }
+        let(:issued_at) { Time.current.to_i - 120 }
 
         it "raises JWT::ExpiredSignature" do
           expect {
@@ -64,7 +64,7 @@ describe FakeController, type: :controller do
       end
 
       context "when the JWT is issued in the future beyond the clock-skew leeway" do
-        let(:issued_at) { Time.now.to_i + 120 }
+        let(:issued_at) { Time.current.to_i + 120 }
 
         it "raises JWT::InvalidIatError" do
           expect {
