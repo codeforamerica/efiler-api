@@ -102,16 +102,28 @@ RUN bundle exec bootsnap precompile app/ lib/
 # Final stage for app image
 FROM base
 
-# Leave the kernel headers out of the running image. The -dev base ships a compiler
-# toolchain for the build stage, but nothing compiles at runtime. Inspector reports
-# every Linux kernel CVE against linux-libc-dev, although a container runs the host's
-# kernel. Purging it also removes libc6-dev, g++ and build-essential; the runtime
-# libraries Ruby links against stay. The rest of the toolchain (gcc, binutils, make,
-# patch, dpkg-dev) and git are not needed to run the app either, and scanners flag
-# them (for example gcc-14), so purge them too. Gems are already built in the build
-# stage, and the Gemfile has no git gems.
-RUN apt-get purge -y linux-libc-dev gcc gcc-14 cpp cpp-14 binutils-latest make patch dpkg-dev git libgcc-14-dev \
-      binutils-latest-common binutils-latest-x86-64-linux-gnu cpp-14-x86-64-linux-gnu cpp-x86-64-linux-gnu
+# The -dev base ships a toolchain and libraries for building, and nothing here compiles
+# at runtime. Purge, in groups:
+# - kernel headers: Inspector reports every Linux kernel CVE against linux-libc-dev,
+#   although a container runs the host's kernel. This also removes libc6-dev, g++ and
+#   build-essential.
+# - compiler, binutils, make, patch, dpkg-dev, git, and the -dev headers and
+#   sanitizer runtimes that came with them.
+# - perl, which only dpkg-dev and git used (perl-base stays; dpkg needs it).
+# - libcurl and the Kerberos, LDAP, SASL and GnuTLS libraries only it pulled in, and
+#   libexpat1, which nothing left installed uses. Checked with ldd across Ruby, the bundle and the JRE.
+RUN apt-get purge -y linux-libc-dev \
+      gcc gcc-14 cpp cpp-14 cpp-14-x86-64-linux-gnu cpp-x86-64-linux-gnu \
+      binutils-latest binutils-latest-common binutils-latest-x86-64-linux-gnu \
+      make patch dpkg-dev git libgcc-14-dev libc-dev-bin libssl-dev libyaml-dev \
+      libasan8 liblsan0 libtsan2 libubsan1 libhwasan0 libitm1 libgomp1 libquadmath0 \
+      libatomic1 libcc1-0 \
+      perl perl-modules-5.40 libperl5.40 libdpkg-perl liberror-perl \
+      libcurl4t64 libgssapi-krb5-2 libkrb5-3 libk5crypto3 libkrb5support0 libldap2 \
+      libsasl2-2 libsasl2-modules-db librtmp1 libgnutls30t64 libssh2-1t64 \
+      libnghttp2-14 libnghttp3-9 libpsl5t64 libbrotli1 libkeyutils1 libcom-err2 \
+      libp11-kit0 libtasn1-6 libnettle8t64 libhogweed6t64 \
+      libexpat1
 
 # Copy built artifacts: gems, application
 COPY --from=build "${BUNDLE_PATH}" "${BUNDLE_PATH}"
