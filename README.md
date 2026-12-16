@@ -4,7 +4,7 @@ Configure profile for `efiler-api` (or whatever you want to call it) following t
 
 Create .env file in the root with the following `AWS_PROFILE=efiler-api` (or whatever you named the profile), as well as setting GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID and GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY to the vita-min development AWS access key (found in rails development credentials).
 
-To install the Java GYR e-filer code, run the following command: `bundle exec ruby scripts/download_gyr_efiler.rb`
+To install the Java GYR e-filer code, run the following command: `bundle exec ruby script/download_gyr_efiler.rb`
 
 Download [Postman](https://www.postman.com) to make API requests. This is the tax specific postman [URL](https://tax-eng.postman.co).
 

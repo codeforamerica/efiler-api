@@ -5,6 +5,13 @@ class MefService
   LIVE_VERSIONS = [V16, V17].freeze
   MEF_TIME_ZONE = "America/New_York"
 
+  # The GYR efiler Java app is not baked into the container image. Each version's classes
+  # and config zips are downloaded from this bucket the first time they are needed, using
+  # the task role's credentials (or GYR_EFILER_RELEASES_AWS_* when set, for local use).
+  RELEASES_BUCKET = "gyr-efiler-releases"
+  RELEASES_REGION = "us-east-1"
+  DOWNLOAD_LOCK = Mutex.new
+
   RETRYABLE_LOG_CONTENTS = [
     /Transaction Result: The server sent HTTP status code 302: Moved Temporarily/,
     /connect timed out - Fault Code: soap:Server/,
@@ -125,8 +132,7 @@ class MefService
     config_dir = File.join(working_directory, "gyr_efiler_config")
     FileUtils.mkdir(config_dir)
 
-    config_zip_path = Dir.glob(File.join(Dir.pwd, "gyr_efiler", "gyr-efiler-config-#{version_for(mef_env)}.zip"))[0]
-    raise StandardError.new("Please run `bundle exec ruby script/download_gyr_efiler.rb` then try again") if config_zip_path.nil?
+    config_zip_path = ensure_gyr_efiler_file("config", version_for(mef_env))
 
     unzip_command = "unzip -o #{config_zip_path} -d #{working_directory}"
     Open3.popen3(unzip_command) do |_, _, stderr, wait_thr|
@@ -150,10 +156,48 @@ class MefService
   end
 
   private_class_method def self.ensure_gyr_efiler_downloaded(mef_env)
-    classes_zip_path = Dir.glob(File.join(Dir.pwd, "gyr_efiler", "gyr-efiler-classes-#{version_for(mef_env)}.zip"))[0]
-    raise StandardError.new("You must run `ruby scripts/download_gyr_efiler.rb`") if classes_zip_path.nil?
+    ensure_gyr_efiler_file("classes", version_for(mef_env))
+  end
 
-    classes_zip_path
+  # Returns the path to a release zip, downloading it from S3 if it is not on disk yet.
+  def self.ensure_gyr_efiler_file(kind, version)
+    path = File.join(Dir.pwd, "gyr_efiler", "gyr-efiler-#{kind}-#{version}.zip")
+    return path if File.exist?(path)
+
+    DOWNLOAD_LOCK.synchronize do
+      return path if File.exist?(path)
+
+      FileUtils.mkdir_p(File.dirname(path))
+      # Download to a temporary name and rename, so a reader never sees a partial file.
+      partial_path = "#{path}.#{Process.pid}.partial"
+      begin
+        releases_client.get_object(
+          response_target: partial_path,
+          bucket: RELEASES_BUCKET,
+          key: File.basename(path)
+        )
+        File.rename(partial_path, path)
+      ensure
+        FileUtils.rm_f(partial_path)
+      end
+    end
+
+    path
+  end
+
+  # Downloads every live release, for `script/download_gyr_efiler.rb`.
+  def self.download_gyr_efiler
+    LIVE_VERSIONS.each do |version|
+      %w[classes config].each { |kind| ensure_gyr_efiler_file(kind, version) }
+    end
+  end
+
+  private_class_method def self.releases_client
+    key_id = ENV["GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID"]
+    secret = ENV["GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY"]
+    options = {region: RELEASES_REGION}
+    options[:credentials] = Aws::Credentials.new(key_id, secret) if key_id.present? && secret.present?
+    Aws::S3::Client.new(**options)
   end
 
   private_class_method def self.get_single_file_from_zip(zipfile_path)

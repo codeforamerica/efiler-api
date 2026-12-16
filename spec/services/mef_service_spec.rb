@@ -28,6 +28,63 @@ describe MefService do
     end
   end
 
+  describe ".ensure_gyr_efiler_file" do
+    let(:s3_client) { instance_double(Aws::S3::Client) }
+    let(:version) { MefService::V17 }
+    let(:filename) { "gyr-efiler-classes-#{version}.zip" }
+
+    around do |example|
+      Dir.mktmpdir do |dir|
+        Dir.chdir(dir) { example.run }
+      end
+    end
+
+    before do
+      allow(Aws::S3::Client).to receive(:new).and_return(s3_client)
+    end
+
+    it "downloads a missing zip from the releases bucket and returns its path" do
+      allow(s3_client).to receive(:get_object) { |response_target:, **| File.write(response_target, "zip") }
+
+      path = described_class.ensure_gyr_efiler_file("classes", version)
+
+      expect(s3_client).to have_received(:get_object)
+        .with(hash_including(bucket: "gyr-efiler-releases", key: filename))
+      expect(File.read(path)).to eq("zip")
+      expect(path).to end_with("gyr_efiler/#{filename}")
+      expect(Dir.glob("gyr_efiler/*.partial")).to be_empty
+    end
+
+    it "does not download a zip that is already on disk" do
+      FileUtils.mkdir_p("gyr_efiler")
+      File.write("gyr_efiler/#{filename}", "existing")
+      allow(s3_client).to receive(:get_object)
+
+      described_class.ensure_gyr_efiler_file("classes", version)
+
+      expect(s3_client).not_to have_received(:get_object)
+    end
+
+    it "leaves no partial file behind when the download fails" do
+      allow(s3_client).to receive(:get_object) do |response_target:, **|
+        File.write(response_target, "partial")
+        raise Aws::S3::Errors::AccessDenied.new(nil, "denied")
+      end
+
+      expect { described_class.ensure_gyr_efiler_file("classes", version) }
+        .to raise_error(Aws::S3::Errors::AccessDenied)
+      expect(Dir.glob("gyr_efiler/*")).to be_empty
+    end
+
+    it "uses the default credential chain unless release keys are set" do
+      allow(s3_client).to receive(:get_object) { |response_target:, **| File.write(response_target, "zip") }
+
+      described_class.ensure_gyr_efiler_file("classes", version)
+
+      expect(Aws::S3::Client).to have_received(:new).with(region: "us-east-1")
+    end
+  end
+
   describe ".version_for" do
     include ActiveSupport::Testing::TimeHelpers
 
