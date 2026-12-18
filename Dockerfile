@@ -129,19 +129,25 @@ RUN apt-get purge -y linux-libc-dev \
 COPY --from=build "${BUNDLE_PATH}" "${BUNDLE_PATH}"
 COPY --from=build /rails /rails
 
-# Java runtime for the GYR efiler app (see MefService), which downloads the efiler
-# release zips from S3 at runtime. Copied from the hardened
+# Java runtime for the GYR efiler app (see MefService). Copied from the hardened
 # Temurin JRE image instead of installing a JDK from an external apt repository.
 ARG JAVA_VERSION
 COPY --from=java /usr/lib/jvm/temurin-$JAVA_VERSION /usr/lib/jvm/temurin-$JAVA_VERSION
 ENV VITA_MIN_JAVA_HOME="/usr/lib/jvm/temurin-${JAVA_VERSION}"
 
+# Download GYR EFiler java app
+RUN \
+    --mount=type=secret,id=GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID,env=GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID \
+    --mount=type=secret,id=GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY,env=GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY \
+    --mount=type=secret,id=SECRET_KEY_BASE,env=SECRET_KEY_BASE \
+    bundle exec ruby script/download_gyr_efiler.rb
+
 # Run and own only the runtime files as a non-root user for security. This is
 # the hardened base's built-in nonroot user (UID 65532), so no user-management
 # packages need to be installed. The base gives nonroot the gem directory, which
 # is also Bundler's config directory (BUNDLE_APP_CONFIG); hand it back to root so
-# the app can't change its own gems or Bundler settings. gyr_efiler/ is where
-# MefService downloads the efiler release zips on first use, so nonroot owns it too.
+# the app can't change its own gems or Bundler settings. gyr_efiler/ holds the zips
+# downloaded above; MefService also fetches a missing one on demand, so nonroot owns it.
 RUN mkdir -p gyr_efiler && \
     chown -R nonroot:nonroot db log storage tmp gyr_efiler && \
     chown root:root "${BUNDLE_PATH}"

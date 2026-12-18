@@ -39,6 +39,3 @@
 # Ignore Docker-related files
 /.dockerignore
 /Dockerfile*
-
-# Efiler release zips are downloaded at runtime, never baked into the image.
-/gyr_efiler/
