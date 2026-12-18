@@ -10,22 +10,54 @@ concurrency:
 jobs:
   tests:
     uses: ./.github/workflows/ci.yml
+  ruby_version:
+    name: ruby version
+    needs: ["tests"]
+    runs-on: ubuntu-latest
+    outputs:
+      ruby_version: ${{ steps.ruby_version.outputs.ruby_version }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The shared build workflow takes build args as literal text, so it cannot read
+      # .ruby-version itself. The value is the DHI Ruby image tag.
+      - name: Read Ruby version
+        id: ruby_version
+        run: echo "ruby_version=$(tr -d '[:space:]' < .ruby-version)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build
+    needs: ["ruby_version"]
+    permissions:
+      contents: read
+      id-token: write
+    # Pinned to a commit SHA. Builds on Docker Hardened Images, so it logs in to dhi.io
+    # with the org's DOCKER_HUB_* secrets, which `secrets: inherit` passes along.
+    uses: codeforamerica/github-actions/.github/workflows/ecr-build-push.yaml@269370cf3839ce3aa719df1fcfd33db5bd0cf321
+    with:
+      ecr-repository: efiler-api-production-web
+      aws-account-id: "300080618842"
+      image-tag: ${{ github.sha }}
+      build-args: |
+        RUBY_VERSION=${{ needs.ruby_version.outputs.ruby_version }}
+      environment: production
+    secrets: inherit
+
   deploy:
     name: deploy
-    needs: ["tests"]
+    needs: ["build"]
     environment: production
     runs-on: ubuntu-latest
     env:
-      ECR_REPOSITORY: efiler-api-production-web
       IMAGE_TAG: ${{ github.sha }}
       INFRA_REPO: tax-benefits-backend
     steps:
-      - run: echo 'Tests passed.'
+      - run: echo 'Image built and pushed.'
 
       - run: echo 'Starting the production deploy'
-
-      - name: Check out code
-        uses: actions/checkout@v7
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6.3.2
@@ -33,19 +65,6 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
-
-      - name: Log in to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2.2.1
-      - name: Build and push Docker image
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          printf "${{ secrets.GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID  }}" >> ${{ github.workspace }}/GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID
-          printf "${{ secrets.GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY  }}" >> ${{ github.workspace }}/GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY
-          printf "${{ secrets.RAILS_SECRET_KEY_BASE  }}" >> ${{ github.workspace }}/RAILS_SECRET_KEY_BASE
-          docker build --build-arg DEPLOY_ENV=production --secret id=GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID,src=${{ github.workspace }}/GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID --secret id=GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY,src=${{ github.workspace }}/GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY --secret id=SECRET_KEY_BASE,src=${{ github.workspace }}/RAILS_SECRET_KEY_BASE -t 300080618842.dkr.ecr.us-east-1.amazonaws.com/efiler-api-production-web:${{env.IMAGE_TAG}} --platform linux/amd64 .
-          docker push 300080618842.dkr.ecr.us-east-1.amazonaws.com/efiler-api-production-web:${{env.IMAGE_TAG}}
 
       - name: Update SSM Version Parameter
         run: |

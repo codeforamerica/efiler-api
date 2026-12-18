@@ -1,20 +1,9 @@
+# Downloads the GYR efiler release zips into gyr_efiler/. The app also downloads them on
+# demand, see MefService.ensure_gyr_efiler_file, so this is only for fetching them up front
+# in local development.
+#
+# Needs GYR_EFILER_RELEASES_BUCKET (the releases bucket in your environment's AWS account)
+# and AWS credentials for it, for example AWS_PROFILE=efiler-api-nonprod.
 require_relative "../config/environment"
 
-credentials = Aws::Credentials.new(ENV["GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID"], ENV["GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY"])
-MefService::LIVE_VERSIONS.each do |version|
-  download_paths = [
-    "gyr_efiler/gyr-efiler-classes-#{version}.zip",
-    "gyr_efiler/gyr-efiler-config-#{version}.zip"
-  ]
-  download_paths.each do |path|
-    next if File.exist?(path)
-    download_dir = File.dirname(path)
-    FileUtils.mkdir_p(download_dir) unless Dir.exist?(download_dir)
-
-    Aws::S3::Client.new(region: "us-east-1", credentials: credentials).get_object(
-      response_target: path,
-      bucket: "gyr-efiler-releases",
-      key: File.basename(path)
-    )
-  end
-end
+MefService.download_gyr_efiler.each { |path| puts path }
