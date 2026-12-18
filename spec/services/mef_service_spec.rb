@@ -32,6 +32,8 @@ describe MefService do
     let(:s3_client) { instance_double(Aws::S3::Client) }
     let(:version) { MefService::V17 }
     let(:filename) { "gyr-efiler-classes-#{version}.zip" }
+    let(:contents) { "zip contents" }
+    let(:sha256) { Digest::SHA256.hexdigest(contents) }
 
     around do |example|
       Dir.mktmpdir do |dir|
@@ -40,29 +42,62 @@ describe MefService do
     end
 
     before do
+      stub_const("MefService::RELEASE_SHA256", {version => {"classes" => sha256, "config" => sha256}})
       allow(Aws::S3::Client).to receive(:new).and_return(s3_client)
+      allow(s3_client).to receive(:get_object) { |response_target:, **| File.write(response_target, contents) }
     end
 
-    it "downloads a missing zip from the releases bucket and returns its path" do
-      allow(s3_client).to receive(:get_object) { |response_target:, **| File.write(response_target, "zip") }
+    around do |example|
+      ClimateControl.modify(GYR_EFILER_RELEASES_BUCKET: "efiler-api-demo-gyr-efiler-releases") { example.run }
+    end
 
+    it "downloads a missing zip from the configured bucket and returns its path" do
       path = described_class.ensure_gyr_efiler_file("classes", version)
 
       expect(s3_client).to have_received(:get_object)
-        .with(hash_including(bucket: "gyr-efiler-releases", key: filename))
-      expect(File.read(path)).to eq("zip")
+        .with(hash_including(bucket: "efiler-api-demo-gyr-efiler-releases", key: filename))
+      expect(File.read(path)).to eq(contents)
       expect(path).to end_with("gyr_efiler/#{filename}")
       expect(Dir.glob("gyr_efiler/*.partial")).to be_empty
+    end
+
+    it "uses the default AWS credential chain" do
+      described_class.ensure_gyr_efiler_file("classes", version)
+
+      expect(Aws::S3::Client).to have_received(:new).with(region: "us-east-1")
     end
 
     it "does not download a zip that is already on disk" do
       FileUtils.mkdir_p("gyr_efiler")
       File.write("gyr_efiler/#{filename}", "existing")
-      allow(s3_client).to receive(:get_object)
 
       described_class.ensure_gyr_efiler_file("classes", version)
 
       expect(s3_client).not_to have_received(:get_object)
+    end
+
+    it "refuses a download that does not match the pinned checksum, and keeps nothing" do
+      allow(s3_client).to receive(:get_object) { |response_target:, **| File.write(response_target, "tampered") }
+
+      expect { described_class.ensure_gyr_efiler_file("classes", version) }
+        .to raise_error(MefService::ReleaseChecksumError, /does not match/)
+      expect(Dir.glob("gyr_efiler/*")).to be_empty
+    end
+
+    it "refuses a version that has no pinned checksum, without downloading" do
+      stub_const("MefService::RELEASE_SHA256", {version => {"classes" => nil}})
+
+      expect { described_class.ensure_gyr_efiler_file("classes", version) }
+        .to raise_error(MefService::ReleaseChecksumError, /No SHA-256 is pinned/)
+      expect(s3_client).not_to have_received(:get_object)
+    end
+
+    it "skips verification only when asked to, to pin a new release" do
+      stub_const("MefService::RELEASE_SHA256", {})
+
+      path = described_class.ensure_gyr_efiler_file("classes", version, verify: false)
+
+      expect(File.read(path)).to eq(contents)
     end
 
     it "leaves no partial file behind when the download fails" do
@@ -76,12 +111,34 @@ describe MefService do
       expect(Dir.glob("gyr_efiler/*")).to be_empty
     end
 
-    it "uses the default credential chain unless release keys are set" do
+    it "fails clearly when the bucket is not configured" do
+      ClimateControl.modify(GYR_EFILER_RELEASES_BUCKET: nil) do
+        expect { described_class.ensure_gyr_efiler_file("classes", version) }
+          .to raise_error(/GYR_EFILER_RELEASES_BUCKET is not set/)
+      end
+    end
+  end
+
+  describe ".download_gyr_efiler" do
+    let(:s3_client) { instance_double(Aws::S3::Client) }
+
+    around do |example|
+      Dir.mktmpdir do |dir|
+        Dir.chdir(dir) do
+          ClimateControl.modify(GYR_EFILER_RELEASES_BUCKET: "bucket") { example.run }
+        end
+      end
+    end
+
+    it "downloads every live release and returns each zip's SHA-256" do
+      allow(Aws::S3::Client).to receive(:new).and_return(s3_client)
       allow(s3_client).to receive(:get_object) { |response_target:, **| File.write(response_target, "zip") }
 
-      described_class.ensure_gyr_efiler_file("classes", version)
+      checksums = described_class.download_gyr_efiler
 
-      expect(Aws::S3::Client).to have_received(:new).with(region: "us-east-1")
+      expect(checksums.keys).to include("gyr-efiler-classes-#{MefService::V16}.zip", "gyr-efiler-config-#{MefService::V17}.zip")
+      expect(checksums.size).to eq(4)
+      expect(checksums.values.uniq).to eq([Digest::SHA256.hexdigest("zip")])
     end
   end
 

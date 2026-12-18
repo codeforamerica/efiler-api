@@ -6,11 +6,21 @@ class MefService
   MEF_TIME_ZONE = "America/New_York"
 
   # The GYR efiler Java app is not baked into the container image. Each version's classes
-  # and config zips are downloaded from this bucket the first time they are needed, using
-  # the task role's credentials (or GYR_EFILER_RELEASES_AWS_* when set, for local use).
-  RELEASES_BUCKET = "gyr-efiler-releases"
+  # and config zips are downloaded the first time they are needed from the bucket named by
+  # GYR_EFILER_RELEASES_BUCKET, which lives in this environment's own AWS account. Access
+  # is through the task role (or, locally, whatever AWS_PROFILE points at); there are no
+  # static release credentials.
   RELEASES_REGION = "us-east-1"
   DOWNLOAD_LOCK = Mutex.new
+
+  # SHA-256 of every release zip we run, per version. The zips are executable code, so a
+  # download is only kept if it matches. When adding a version (see the release steps in
+  # the update-IRS-SDK doc), run `bundle exec ruby script/download_gyr_efiler.rb` and copy
+  # the checksums it prints here. A version with no entry is refused.
+  RELEASE_SHA256 = {
+    V16 => {"classes" => nil, "config" => nil},
+    V17 => {"classes" => nil, "config" => nil}
+  }.freeze
 
   RETRYABLE_LOG_CONTENTS = [
     /Transaction Result: The server sent HTTP status code 302: Moved Temporarily/,
@@ -160,9 +170,17 @@ class MefService
   end
 
   # Returns the path to a release zip, downloading it from S3 if it is not on disk yet.
-  def self.ensure_gyr_efiler_file(kind, version)
+  # A download is verified against RELEASE_SHA256 before it is moved into place, so a zip
+  # that does not match is never left where the app would run it. Pass verify: false only
+  # to fetch a new release in order to pin its checksum (script/download_gyr_efiler.rb).
+  def self.ensure_gyr_efiler_file(kind, version, verify: true)
     path = File.join(Dir.pwd, "gyr_efiler", "gyr-efiler-#{kind}-#{version}.zip")
     return path if File.exist?(path)
+
+    expected_sha256 = RELEASE_SHA256.dig(version, kind) if verify
+    if verify && expected_sha256.blank?
+      raise ReleaseChecksumError, "No SHA-256 is pinned for gyr-efiler #{kind} #{version}; add it to MefService::RELEASE_SHA256"
+    end
 
     DOWNLOAD_LOCK.synchronize do
       return path if File.exist?(path)
@@ -173,9 +191,15 @@ class MefService
       begin
         releases_client.get_object(
           response_target: partial_path,
-          bucket: RELEASES_BUCKET,
+          bucket: releases_bucket,
           key: File.basename(path)
         )
+        if verify
+          actual_sha256 = Digest::SHA256.file(partial_path).hexdigest
+          unless ActiveSupport::SecurityUtils.secure_compare(actual_sha256, expected_sha256)
+            raise ReleaseChecksumError, "gyr-efiler #{kind} #{version} does not match its pinned SHA-256 (got #{actual_sha256})"
+          end
+        end
         File.rename(partial_path, path)
       ensure
         FileUtils.rm_f(partial_path)
@@ -185,19 +209,25 @@ class MefService
     path
   end
 
-  # Downloads every live release, for `script/download_gyr_efiler.rb`.
+  # Downloads every live release without verifying it and returns each zip's SHA-256, for
+  # `script/download_gyr_efiler.rb`, which prints them so a new release can be pinned.
   def self.download_gyr_efiler
-    LIVE_VERSIONS.each do |version|
-      %w[classes config].each { |kind| ensure_gyr_efiler_file(kind, version) }
+    LIVE_VERSIONS.flat_map do |version|
+      %w[classes config].map do |kind|
+        path = ensure_gyr_efiler_file(kind, version, verify: false)
+        [File.basename(path), Digest::SHA256.file(path).hexdigest]
+      end
+    end.to_h
+  end
+
+  private_class_method def self.releases_bucket
+    ENV.fetch("GYR_EFILER_RELEASES_BUCKET") do
+      raise "GYR_EFILER_RELEASES_BUCKET is not set; it names the bucket holding the GYR efiler release zips"
     end
   end
 
   private_class_method def self.releases_client
-    key_id = ENV["GYR_EFILER_RELEASES_AWS_ACCESS_KEY_ID"]
-    secret = ENV["GYR_EFILER_RELEASES_AWS_SECRET_ACCESS_KEY"]
-    options = {region: RELEASES_REGION}
-    options[:credentials] = Aws::Credentials.new(key_id, secret) if key_id.present? && secret.present?
-    Aws::S3::Client.new(**options)
+    Aws::S3::Client.new(region: RELEASES_REGION)
   end
 
   private_class_method def self.get_single_file_from_zip(zipfile_path)
@@ -214,4 +244,5 @@ class MefService
   end
 
   class RetryableError < StandardError; end
+  class ReleaseChecksumError < StandardError; end
 end
