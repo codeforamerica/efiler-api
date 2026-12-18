@@ -4,7 +4,7 @@ Configure profile for `efiler-api` (or whatever you want to call it) following t
 
 Create a .env file in the root with `AWS_PROFILE=efiler-api` (or whatever you named the profile) and `GYR_EFILER_RELEASES_BUCKET=<releases bucket>`. The bucket is in the account you chose above and is named `efiler-api-<environment>-gyr-efiler-releases` (see the `releases_bucket_name` output of the `efiler_api` tofu module in tax-benefits-backend).
 
-The GYR e-filer Java code is downloaded from that bucket the first time it is needed, and each zip is checked against the SHA-256 pinned in `MefService::RELEASE_SHA256`. To fetch it up front, or to get the checksums for a new release, run `bundle exec ruby script/download_gyr_efiler.rb`.
+The GYR e-filer Java code is downloaded from that bucket the first time it is needed. To fetch it up front, run `bundle exec ruby script/download_gyr_efiler.rb`.
 
 Download [Postman](https://www.postman.com) to make API requests. This is the tax specific postman [URL](https://tax-eng.postman.co).
 
